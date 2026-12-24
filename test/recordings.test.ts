@@ -98,7 +98,7 @@ describe("summarizer (OpenRouter)", () => {
 describe("Notion writer", () => {
   const cfg = loadRecordingsConfig(ENV, {
     dataSourceId: "ds-1",
-    properties: { title: "Title", date: "Date", createdBy: "Created by" },
+    properties: { title: "Title", date: "Date", createdBy: "Created by", attendees: "Attendees" },
   });
 
   it("nenhum bloco passa de 2000 caracteres", () => {
@@ -123,6 +123,7 @@ describe("Notion writer", () => {
     expect(calls[0]!.body.parent).toEqual({ type: "data_source_id", data_source_id: "ds-1" });
     expect(calls[0]!.body.properties.Title.title[0].text.content).toBe("Ideia do app");
     expect(calls[0]!.body.properties["Created by"]).toEqual({ select: { name: "eu@example.com" } });
+    expect(calls[0]!.body.properties.Attendees).toEqual({ multi_select: [{ name: "Ana" }] });
     expect(calls[0]!.body.children).toHaveLength(100);
     expect(calls.slice(1).every((c) => c.method === "PATCH" && c.url.endsWith("/v1/blocks/page-1/children"))).toBe(true);
     const sent = calls.reduce((n, c) => n + c.body.children.length, 0);

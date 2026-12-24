@@ -13,6 +13,7 @@ const fileSchema = z.strictObject({
       title: z.string().min(1).default("Title"),
       date: z.string().min(1).default("Date"),
       createdBy: z.string().min(1).default("-"),
+      attendees: z.string().min(1).default("-"),
     })
     .prefault({}),
   /** Modelo do OpenRouter usado para título, resumo e participantes. */
@@ -24,7 +25,7 @@ const fileSchema = z.strictObject({
 export interface RecordingsConfig {
   notionToken: string;
   dataSourceId: string;
-  properties: { title: string; date: string; createdBy: string };
+  properties: { title: string; date: string; createdBy: string; attendees: string };
   /** Valor da propriedade "Created by" (select). Vem do ambiente porque é um e-mail e o repositório é público. */
   createdBy?: string;
   openrouterKey?: string;

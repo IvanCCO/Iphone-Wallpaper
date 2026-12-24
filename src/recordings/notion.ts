@@ -96,6 +96,12 @@ export function createNotionRecordingWriter(fetchImpl: typeof fetch = fetch): Re
       };
       if (props.createdBy !== "-" && cfg.createdBy) properties[props.createdBy] = { select: { name: cfg.createdBy } };
 
+      if (props.attendees !== "-" && summary.speakers.length) {
+        // multi_select não aceita vírgula no nome e limita a 100 caracteres
+        const names = [...new Set(summary.speakers.map((n) => n.replace(/,/g, " ").trim().slice(0, 100)).filter(Boolean))];
+        properties[props.attendees] = { multi_select: names.slice(0, 10).map((name) => ({ name })) };
+      }
+
       const blocks = buildBlocks({ summary, transcript });
       const page = await call(cfg, "POST", "/v1/pages", {
         parent: { type: "data_source_id", data_source_id: cfg.dataSourceId },
