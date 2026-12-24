@@ -54,10 +54,11 @@ const MAC_EPOCH_OFFSET_S = 2_082_844_800; // segundos entre 1904-01-01 e 1970-01
  * Data de criação gravada no arquivo (átomo `mvhd` de MP4/QuickTime). O Atalho não precisa mandar a data:
  * é ela que identifica a gravação para não duplicar. Devolve undefined se não houver uma data plausível.
  */
-export function readCreationDate(b: Uint8Array, now = new Date()): Date | undefined {
+/** Acha o átomo mvhd (cabeçalho do filme) e devolve a posição do conteúdo e a versão. */
+function findMvhd(b: Uint8Array): { dv: DataView; body: number; version: number } | undefined {
   const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const type = (at: number) => String.fromCharCode(...b.slice(at + 4, at + 8));
-  const walk = (from: number, to: number): Date | undefined => {
+  const walk = (from: number, to: number): { dv: DataView; body: number; version: number } | undefined => {
     let pos = from;
     while (pos + 8 <= to) {
       let size = dv.getUint32(pos);
@@ -69,18 +70,40 @@ export function readCreationDate(b: Uint8Array, now = new Date()): Date | undefi
       if (size < header || pos + size > to) return undefined;
       const t = type(pos);
       if (t === "moov") return walk(pos + header, pos + size);
-      if (t === "mvhd") {
-        const v = dv.getUint8(pos + header);
-        const secs = v === 1 ? Number(dv.getBigUint64(pos + header + 4)) : dv.getUint32(pos + header + 4);
-        const d = new Date((secs - MAC_EPOCH_OFFSET_S) * 1000);
-        return d.getFullYear() >= 2015 && d.getTime() <= now.getTime() + 86_400_000 ? d : undefined;
-      }
+      if (t === "mvhd") return { dv, body: pos + header, version: dv.getUint8(pos + header) };
       pos += size;
     }
     return undefined;
   };
   try {
     return walk(0, b.length);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Data de criação gravada no arquivo (mvhd, QuickTime/MP4). */
+export function readCreationDate(b: Uint8Array, now = new Date()): Date | undefined {
+  const m = findMvhd(b);
+  if (!m) return undefined;
+  try {
+    const secs = m.version === 1 ? Number(m.dv.getBigUint64(m.body + 4)) : m.dv.getUint32(m.body + 4);
+    const d = new Date((secs - MAC_EPOCH_OFFSET_S) * 1000);
+    return d.getFullYear() >= 2015 && d.getTime() <= now.getTime() + 86_400_000 ? d : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Duração em segundos gravada no arquivo (mvhd), ou undefined se não der para ler. */
+export function readDurationSeconds(b: Uint8Array): number | undefined {
+  const m = findMvhd(b);
+  if (!m) return undefined;
+  try {
+    const v1 = m.version === 1;
+    const timescale = m.dv.getUint32(m.body + (v1 ? 20 : 12));
+    const duration = v1 ? Number(m.dv.getBigUint64(m.body + 24)) : m.dv.getUint32(m.body + 16);
+    return timescale > 0 ? duration / timescale : undefined;
   } catch {
     return undefined;
   }

@@ -8,7 +8,7 @@ import { requireToken } from "../../lib/auth.js";
 import type { RecordingsConfig } from "../../recordings/config.js";
 import type { RecordingWriter } from "../../recordings/notion.js";
 import type { Summarizer } from "../../recordings/summarize.js";
-import { readCreationDate, type Transcriber } from "../../recordings/transcribe.js";
+import { readCreationDate, readDurationSeconds, type Transcriber } from "../../recordings/transcribe.js";
 
 export interface RecordingsRouteDeps {
   getAuth: () => AuthConfig;
@@ -21,6 +21,8 @@ export interface RecordingsRouteDeps {
 
 const MAX_BODY = 4 * 1024 * 1024;
 const MAX_JSON = 1024 * 1024;
+/** Gravações mais curtas que isso são ignoradas (não vão para o Notion). */
+const MIN_AUDIO_SECONDS = 60;
 const safeJson = (t: string): unknown => {
   try {
     return JSON.parse(t);
@@ -88,6 +90,12 @@ export function recordingsRoutes(deps: RecordingsRouteDeps): Hono<AppEnv> {
         audioBytes = bytes.length;
         // Fica no log mesmo se a transcrição falhar (só tamanho e formato, nunca o conteúdo).
         Object.assign(c.get("logFields"), { audioBytes, contentType: type.slice(0, 60), head: Array.from(bytes.slice(0, 16), (x) => x.toString(16).padStart(2, "0")).join("") });
+        // Gravações curtas (< 1 min) não valem a pena: pula antes de gastar transcrição.
+        const seconds = readDurationSeconds(bytes);
+        if (seconds !== undefined && seconds < MIN_AUDIO_SECONDS) {
+          Object.assign(c.get("logFields"), { skipped: "too_short", seconds: Math.round(seconds) });
+          return c.json({ ok: true, skipped: "too_short" }, 200);
+        }
         // Com a data da gravação, uma que já virou página não é transcrita de novo.
         const fromFile = readCreationDate(bytes, deps.now());
         const known = dateInput ? new Date(dateInput) : fromFile;

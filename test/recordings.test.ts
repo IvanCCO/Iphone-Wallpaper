@@ -3,7 +3,7 @@ import { createApp } from "../src/create-app.js";
 import { silentLogger } from "../src/lib/logger.js";
 import { buildBlocks, chunkText, createNotionRecordingWriter, type RecordingWriter } from "../src/recordings/notion.js";
 import { createOpenRouterSummarizer, parseSummary, type Summarizer } from "../src/recordings/summarize.js";
-import { createOpenRouterTranscriber, readCreationDate, sniffAudioFilename, type Transcriber } from "../src/recordings/transcribe.js";
+import { createOpenRouterTranscriber, readCreationDate, readDurationSeconds, sniffAudioFilename, type Transcriber } from "../src/recordings/transcribe.js";
 import { AppError } from "../src/errors.js";
 import { loadRecordingsConfig } from "../src/recordings/config.js";
 import { NOW, TEST_ENV } from "./fixtures.js";
@@ -159,6 +159,17 @@ describe("POST /recordings com áudio", () => {
     expect(input.date.toISOString()).toBe("2026-12-24T13:00:00.000Z");
   });
 
+  it("ignora gravação com menos de 1 minuto (sem transcrever) e aceita a de 1 minuto", async () => {
+    const { app, transcriber } = makeApp();
+    const short = await app.request("/recordings", { method: "POST", headers: audioAuth, body: movieWithDuration(59) });
+    expect(short.status).toBe(200);
+    expect(await short.json()).toMatchObject({ skipped: "too_short" });
+    expect(transcriber.transcribe).not.toHaveBeenCalled();
+    const ok = await app.request("/recordings", { method: "POST", headers: audioAuth, body: movieWithDuration(60) });
+    expect(ok.status).toBe(201);
+    expect(transcriber.transcribe).toHaveBeenCalledOnce();
+  });
+
   it("aceita multipart com o campo file", async () => {
     const { app, transcriber } = makeApp();
     const form = new FormData();
@@ -244,6 +255,18 @@ describe("writer.exists", () => {
   });
 });
 
+
+// Arquivo QuickTime mínimo (moov/mvhd v0) com a duração dada, para testar o corte de gravações curtas.
+const movieWithDuration = (seconds: number) => {
+  const box = (type: string, payload: number[]) => {
+    const size = 8 + payload.length;
+    return [size >>> 24, (size >> 16) & 255, (size >> 8) & 255, size & 255, ...[...type].map((c) => c.charCodeAt(0)), ...payload];
+  };
+  const u32 = (n: number) => [n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255];
+  const mvhd = box("mvhd", [0, 0, 0, 0, ...u32(0), ...u32(0), ...u32(1000), ...u32(seconds * 1000), ...new Array(80).fill(0)]);
+  return new Uint8Array([...box("ftyp", [0x71, 0x74, 0x20, 0x20, 0, 0, 0, 0]), ...box("moov", mvhd), ...new Array(200).fill(7)]);
+};
+
 describe("readCreationDate", () => {
   const box = (type: string, payload: number[]) => {
     const size = 8 + payload.length;
@@ -255,6 +278,10 @@ describe("readCreationDate", () => {
   it("lê a data do mvhd dentro do moov, depois de outros átomos", () => {
     const file = new Uint8Array([...box("ftyp", [0x71, 0x74, 0x20, 0x20, 0, 0, 0, 0]), ...box("mdat", [1, 2, 3]), ...box("moov", mvhd(secs))]);
     expect(readCreationDate(file, new Date("2026-12-25T00:00:00Z"))?.toISOString()).toBe("2026-12-24T20:51:00.000Z");
+  });
+  it("lê a duração do mvhd (v0)", () => {
+    expect(readDurationSeconds(movieWithDuration(75))).toBe(75);
+    expect(readDurationSeconds(new Uint8Array([1, 2, 3, 4, 5]))).toBeUndefined();
   });
   it("ignora data zerada, absurda ou arquivo sem moov", () => {
     const now = new Date("2026-12-25T00:00:00Z");
