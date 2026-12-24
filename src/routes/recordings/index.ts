@@ -81,7 +81,10 @@ export function recordingsRoutes(deps: RecordingsRouteDeps): Hono<AppEnv> {
           dateInput = c.req.query("date");
         }
         // Envios em lote (Atalho que reenvia a janela recente): vazio não é erro, senão uma gravação ruim trava as outras.
-        if (bytes.length < 100) return c.json({ ok: true, skipped: "empty_audio" }, 200);
+        if (bytes.length < 100) {
+          Object.assign(c.get("logFields"), { skipped: "empty_audio", audioBytes: bytes.length, contentType: type.slice(0, 60) });
+          return c.json({ ok: true, skipped: "empty_audio" }, 200);
+        }
         audioBytes = bytes.length;
         // Fica no log mesmo se a transcrição falhar (só tamanho e formato, nunca o conteúdo).
         Object.assign(c.get("logFields"), { audioBytes, contentType: type.slice(0, 60), head: Array.from(bytes.slice(0, 16), (x) => x.toString(16).padStart(2, "0")).join("") });
