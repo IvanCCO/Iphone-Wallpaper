@@ -38,9 +38,10 @@ export function createOpenRouterTranscriber(fetchImpl: typeof fetch = fetch): Tr
         throw fail("TRANSCRIBE_UNAVAILABLE", 502, "Não consegui falar com o serviço de transcrição.");
       }
       if (!res.ok) throw fail("TRANSCRIBE_FAILED", 502, `Transcrição falhou (HTTP ${res.status}).`);
-      const data = (await res.json().catch(() => ({}))) as { text?: unknown };
+      const data = (await res.json().catch(() => ({}))) as { text?: unknown; usage?: { seconds?: unknown } };
       const text = typeof data.text === "string" ? data.text.trim() : "";
-      if (!text) throw fail("EMPTY_TRANSCRIPT", 422, "Não encontrei fala no áudio.");
+      // Diagnóstico sem conteúdo: quantos segundos o provedor enxergou no áudio.
+      if (!text) throw fail("EMPTY_TRANSCRIPT", 422, `Não encontrei fala no áudio (${String(data.usage?.seconds ?? "?")} s lidos).`);
       return text;
     },
   };

@@ -83,7 +83,7 @@ export function recordingsRoutes(deps: RecordingsRouteDeps): Hono<AppEnv> {
         if (bytes.length < 100) throw badParams("Áudio vazio.");
         audioBytes = bytes.length;
         // Fica no log mesmo se a transcrição falhar (só tamanho e formato, nunca o conteúdo).
-        Object.assign(c.get("logFields"), { audioBytes, contentType: type.slice(0, 60) });
+        Object.assign(c.get("logFields"), { audioBytes, contentType: type.slice(0, 60), head: Array.from(bytes.slice(0, 16), (x) => x.toString(16).padStart(2, "0")).join("") });
         transcript = (await deps.transcriber.transcribe(bytes, cfg)).trim();
       }
       if (transcript.length > cfg.maxTranscriptChars) throw badParams("Transcrição grande demais.");
