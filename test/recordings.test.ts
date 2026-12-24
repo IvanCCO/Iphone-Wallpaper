@@ -1,0 +1,138 @@
+import { describe, expect, it, vi } from "vitest";
+import { createApp } from "../src/create-app.js";
+import { silentLogger } from "../src/lib/logger.js";
+import { buildBlocks, chunkText, createNotionRecordingWriter, type RecordingWriter } from "../src/recordings/notion.js";
+import { createOpenRouterSummarizer, parseSummary, type Summarizer } from "../src/recordings/summarize.js";
+import { loadRecordingsConfig } from "../src/recordings/config.js";
+import { NOW, TEST_ENV } from "./fixtures.js";
+
+const ENV = { ...TEST_ENV, NOTION_TOKEN_RECORDINGS: "secret_notion_x", OPENROUTER_API_KEY: "sk-or-x", RECORDINGS_CREATED_BY: "eu@example.com" };
+const auth = { Authorization: `Bearer ${TEST_ENV.API_TOKEN}`, "Content-Type": "application/json" };
+
+const okSummary = { title: "Ideia do app", summary: "Resumo.", keyPoints: ["a"], speakers: ["Ana"] };
+
+function makeApp(env: Record<string, string> = ENV) {
+  const summarizer: Summarizer = { summarize: vi.fn(async () => ({ summary: okSummary, ai: "ok" as const })) };
+  const writer: RecordingWriter = { createPage: vi.fn(async () => ({ url: "https://notion.so/p", blocks: 5 })) };
+  const app = createApp({ env, config: {}, summarizer, recordingWriter: writer, now: () => NOW, logger: silentLogger });
+  return { app, summarizer, writer };
+}
+const post = (app: ReturnType<typeof makeApp>["app"], body: unknown, headers: Record<string, string> = auth) =>
+  app.request("/recordings", { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) });
+
+describe("POST /recordings", () => {
+  it("401 sem token e não chama IA nem Notion", async () => {
+    const { app, summarizer, writer } = makeApp();
+    expect((await post(app, { transcript: "oi" }, {})).status).toBe(401);
+    expect(summarizer.summarize).not.toHaveBeenCalled();
+    expect(writer.createPage).not.toHaveBeenCalled();
+  });
+
+  it("400 para JSON inválido, transcrição vazia ou grande demais", async () => {
+    const { app } = makeApp();
+    expect((await post(app, "não é json")).status).toBe(400);
+    expect((await post(app, { transcript: "   " })).status).toBe(400);
+    expect((await post(app, { transcript: "x".repeat(200_001) })).status).toBe(400);
+  });
+
+  it("413 acima de 1 MB", async () => {
+    const res = await post(makeApp().app, { transcript: "x".repeat(1024 * 1024 + 10) });
+    expect(res.status).toBe(413);
+  });
+
+  it("cria a página com título da IA e a data enviada pelo Atalho", async () => {
+    const { app, writer } = makeApp();
+    const res = await post(app, { transcript: "  olá mundo  ", date: "2026-12-24T10:00:00-03:00" });
+    expect(res.status).toBe(201);
+    expect(await res.json()).toEqual({ ok: true, title: "Ideia do app", url: "https://notion.so/p", ai: "ok" });
+    const [input] = vi.mocked(writer.createPage).mock.calls[0]!;
+    expect(input.transcript).toBe("olá mundo");
+    expect(input.date.toISOString()).toBe("2026-12-24T13:00:00.000Z");
+  });
+
+  it("data ausente ou inválida cai no relógio do servidor", async () => {
+    const { app, writer } = makeApp();
+    await post(app, { transcript: "a", date: "ontem" });
+    await post(app, { transcript: "b" });
+    for (const [input] of vi.mocked(writer.createPage).mock.calls) expect(input.date).toEqual(NOW);
+  });
+
+  it("falha fechado sem NOTION_TOKEN_RECORDINGS (500 CONFIG_ERROR)", async () => {
+    const { NOTION_TOKEN_RECORDINGS: _omit, ...env } = ENV;
+    const res = await post(makeApp(env).app, { transcript: "oi" });
+    expect(res.status).toBe(500);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe("CONFIG_ERROR");
+  });
+});
+
+describe("summarizer (OpenRouter)", () => {
+  const cfg = loadRecordingsConfig(ENV);
+  const reply = (content: string, ok = true) =>
+    vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: ok ? 200 : 500 }));
+
+  it("lê JSON dentro de cerca de código e normaliza campos", async () => {
+    const f = reply('```json\n{"title":"\\"Reunião X\\"","summary":"s","key_points":["1","2"],"speakers":["Ana"," "]}\n```');
+    const { summary, ai } = await createOpenRouterSummarizer(f as never).summarize("texto", cfg);
+    expect(ai).toBe("ok");
+    expect(summary).toEqual({ title: "Reunião X", summary: "s", keyPoints: ["1", "2"], speakers: ["Ana"] });
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://openrouter.ai/api/v1/chat/completions");
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer sk-or-x");
+    expect(JSON.parse(init.body as string).model).toBe("deepseek/deepseek-chat");
+  });
+
+  it("usa título de fallback quando a IA falha, devolve lixo ou não há chave", async () => {
+    for (const f of [reply("x", false), reply("sem json")]) {
+      const r = await createOpenRouterSummarizer(f as never).summarize("uma duas três quatro cinco seis sete oito nove dez", cfg);
+      expect(r.ai).toBe("fallback");
+      expect(r.summary.title).toBe("uma duas três quatro cinco seis sete oito");
+    }
+    const noKey = loadRecordingsConfig({ ...ENV, OPENROUTER_API_KEY: "" });
+    const f = vi.fn();
+    expect((await createOpenRouterSummarizer(f as never).summarize("oi", noKey)).ai).toBe("fallback");
+    expect(f).not.toHaveBeenCalled();
+    expect(parseSummary('{"title":""}')).toBeUndefined();
+  });
+});
+
+describe("Notion writer", () => {
+  const cfg = loadRecordingsConfig(ENV, {
+    dataSourceId: "ds-1",
+    properties: { title: "Title", date: "Date", createdBy: "Created by" },
+  });
+
+  it("nenhum bloco passa de 2000 caracteres", () => {
+    const chunks = chunkText(`${"palavra ".repeat(900)}\n${"x".repeat(5000)}`);
+    expect(chunks.length).toBeGreaterThan(3);
+    for (const c of chunks) expect(c.length).toBeLessThanOrEqual(2000);
+  });
+
+  it("cria a página com propriedades e anexa blocos além de 100", async () => {
+    const calls: { url: string; method: string; body: any }[] = [];
+    const f = vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url, method: init.method!, body: JSON.parse(init.body as string) });
+      return new Response(JSON.stringify({ id: "page-1", url: "https://notion.so/page-1" }), { status: 200 });
+    });
+    const transcript = Array.from({ length: 250 }, (_, i) => `parágrafo ${i}`).join("\n");
+    const out = await createNotionRecordingWriter(f as never).createPage(
+      { summary: okSummary, transcript, date: NOW },
+      cfg,
+    );
+    expect(out.url).toBe("https://notion.so/page-1");
+    expect(calls[0]!.url).toBe("https://api.notion.com/v1/pages");
+    expect(calls[0]!.body.parent).toEqual({ type: "data_source_id", data_source_id: "ds-1" });
+    expect(calls[0]!.body.properties.Title.title[0].text.content).toBe("Ideia do app");
+    expect(calls[0]!.body.properties["Created by"]).toEqual({ select: { name: "eu@example.com" } });
+    expect(calls[0]!.body.children).toHaveLength(100);
+    expect(calls.slice(1).every((c) => c.method === "PATCH" && c.url.endsWith("/v1/blocks/page-1/children"))).toBe(true);
+    const sent = calls.reduce((n, c) => n + c.body.children.length, 0);
+    expect(sent).toBe(buildBlocks({ summary: okSummary, transcript }).length);
+  });
+
+  it("mapeia erros do Notion sem vazar conteúdo", async () => {
+    const f = vi.fn(async () => new Response("{}", { status: 404 }));
+    await expect(
+      createNotionRecordingWriter(f as never).createPage({ summary: okSummary, transcript: "segredo", date: NOW }, cfg),
+    ).rejects.toMatchObject({ code: "NOTION_NOT_FOUND", status: 502 });
+  });
+});

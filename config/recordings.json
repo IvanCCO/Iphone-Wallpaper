@@ -1,0 +1,7 @@
+{
+  "dataSourceId": "0c00dff3-638f-820a-8240-076af4ebd3bc",
+  "properties": { "title": "Title", "date": "Date", "createdBy": "Created by" },
+  "model": "deepseek/deepseek-chat",
+  "maxTranscriptChars": 200000,
+  "requestTimeoutMs": 25000
+}

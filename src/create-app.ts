@@ -6,7 +6,11 @@ import { AppError } from "./errors.js";
 import { consoleLogger, type Logger } from "./lib/logger.js";
 import { createBrioSource, type BrioSource } from "./notion/brio.js";
 import { createNotionTaskSource, type TaskSource } from "./notion/client.js";
+import { loadRecordingsConfig } from "./recordings/config.js";
+import { createNotionRecordingWriter, type RecordingWriter } from "./recordings/notion.js";
+import { createOpenRouterSummarizer, type Summarizer } from "./recordings/summarize.js";
 import { notionRoutes } from "./routes/notion/index.js";
+import { recordingsRoutes } from "./routes/recordings/index.js";
 
 export interface AppOptions {
   env?: Env;
@@ -14,6 +18,10 @@ export interface AppOptions {
   config?: unknown;
   taskSource?: TaskSource;
   brioSource?: BrioSource;
+  /** Config de config/recordings.json (padrão: o arquivo do projeto). Útil em testes. */
+  recordingsConfig?: unknown;
+  summarizer?: Summarizer;
+  recordingWriter?: RecordingWriter;
   now?: () => Date;
   logger?: Logger;
 }
@@ -45,6 +53,7 @@ export function createApp(opts: AppOptions = {}): Hono<AppEnv> {
   const getImageDefaults = lazy(() => loadImageDefaults(getFile()));
   const getLife = lazy(() => loadLifeConfig(getFile()));
   const getBrio = lazy(() => loadBrioConfig(env, getFile()));
+  const getRecordings = lazy(() => loadRecordingsConfig(env, opts.recordingsConfig));
 
   const app = new Hono<AppEnv>();
 
@@ -86,6 +95,17 @@ export function createApp(opts: AppOptions = {}): Hono<AppEnv> {
       getBrio,
       source: opts.taskSource ?? createNotionTaskSource(),
       brioSource: opts.brioSource ?? createBrioSource(),
+      now,
+    }),
+  );
+
+  app.route(
+    "/recordings",
+    recordingsRoutes({
+      getAuth,
+      getRecordings,
+      summarizer: opts.summarizer ?? createOpenRouterSummarizer(),
+      writer: opts.recordingWriter ?? createNotionRecordingWriter(),
       now,
     }),
   );

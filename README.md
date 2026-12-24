@@ -11,6 +11,7 @@ Local: `/mnt/HD/Code/personal-api` (HD montado em `/mnt/HD`). Projeto independen
 | --- | --- | --- |
 | `GET /health` | não | `{ ok: true }` |
 | `GET /notion/tasks.png` | **sim** | PNG 1179×2556 com as tarefas |
+| `POST /recordings` | **sim** | Recebe a transcrição de uma gravação e cria a página no Notion (ver [Gravações de voz](#gravações-de-voz)) |
 
 ### `GET /notion/tasks.png`
 
@@ -35,6 +36,18 @@ Autenticação: `Authorization: Bearer <API_TOKEN>` (preferido) ou `?key=<API_TO
 Erros são JSON `{ error: { code, message }, requestId }` e nunca contêm títulos de tarefas. Parâmetro inválido → 400, sem token → 401, falha do Notion → 502/503/504.
 
 A imagem sai com `Cache-Control: private, no-store`: nenhuma CDN guarda a imagem e a autenticação é sempre avaliada. O cache de dados do Notion (`cacheTtlSeconds` no JSON, padrão 120 s) fica em memória, depois da autenticação.
+
+## Gravações de voz
+
+`POST /recordings` com `Authorization: Bearer <API_TOKEN>` e corpo JSON:
+
+```json
+{ "transcript": "texto transcrito no iPhone", "date": "2026-12-24T10:00:00-03:00" }
+```
+
+`date` é opcional (ISO 8601; sem ela vale o momento da chamada). O servidor gera título, resumo, pontos-chave e participantes com um modelo do OpenRouter e cria uma página no database configurado em [`config/recordings.json`](config/recordings.json) (padrão: Granola Notes), com o resumo e a transcrição completa no corpo. Resposta `201`: `{ ok, title, url, ai }`, onde `ai` é `"fallback"` se a IA falhou (a gravação é salva mesmo assim, com as primeiras palavras como título).
+
+Variáveis: `NOTION_TOKEN_RECORDINGS` (integração com "Insert content" conectada ao database), `OPENROUTER_API_KEY`, e opcionais `OPENROUTER_MODEL` e `RECORDINGS_CREATED_BY`. O conteúdo da gravação nunca vai para o log. Os participantes só aparecem quando o texto os cita: a transcrição do iPhone não separa vozes.
 
 ## Rodar local
 
