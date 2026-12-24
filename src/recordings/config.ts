@@ -18,6 +18,9 @@ const fileSchema = z.strictObject({
     .prefault({}),
   /** Modelo do OpenRouter usado para título, resumo e participantes. */
   model: z.string().min(1).default("deepseek/deepseek-chat"),
+  /** Modelo de transcrição (endpoint /audio/transcriptions do OpenRouter), usado quando o Atalho envia o áudio. */
+  transcriptionModel: z.string().min(1).default("openai/whisper-large-v3-turbo"),
+  transcribeTimeoutMs: z.number().int().min(1000).max(60_000).default(50_000),
   maxTranscriptChars: z.number().int().min(1000).max(500_000).default(200_000),
   requestTimeoutMs: z.number().int().min(1000).max(60_000).default(25_000),
 });
@@ -30,6 +33,8 @@ export interface RecordingsConfig {
   createdBy?: string;
   openrouterKey?: string;
   model: string;
+  transcriptionModel: string;
+  transcribeTimeoutMs: number;
   maxTranscriptChars: number;
   requestTimeoutMs: number;
 }
@@ -52,6 +57,8 @@ export function loadRecordingsConfig(env: Env, raw: unknown = rawFileConfig): Re
     createdBy: env.RECORDINGS_CREATED_BY?.trim() || undefined,
     openrouterKey: env.OPENROUTER_API_KEY?.trim() || undefined,
     model: env.OPENROUTER_MODEL?.trim() || f.model,
+    transcriptionModel: env.OPENROUTER_TRANSCRIPTION_MODEL?.trim() || f.transcriptionModel,
+    transcribeTimeoutMs: f.transcribeTimeoutMs,
     maxTranscriptChars: f.maxTranscriptChars,
     requestTimeoutMs: f.requestTimeoutMs,
   };

@@ -8,14 +8,26 @@ import { requireToken } from "../../lib/auth.js";
 import type { RecordingsConfig } from "../../recordings/config.js";
 import type { RecordingWriter } from "../../recordings/notion.js";
 import type { Summarizer } from "../../recordings/summarize.js";
+import type { Transcriber } from "../../recordings/transcribe.js";
 
 export interface RecordingsRouteDeps {
   getAuth: () => AuthConfig;
   getRecordings: () => RecordingsConfig;
   summarizer: Summarizer;
+  transcriber: Transcriber;
   writer: RecordingWriter;
   now: () => Date;
 }
+
+const MAX_BODY = 4 * 1024 * 1024;
+const MAX_JSON = 1024 * 1024;
+const safeJson = (t: string): unknown => {
+  try {
+    return JSON.parse(t);
+  } catch {
+    return undefined;
+  }
+};
 
 const bodySchema = z.object({
   transcript: z.string().trim().min(1),
@@ -33,23 +45,54 @@ export function recordingsRoutes(deps: RecordingsRouteDeps): Hono<AppEnv> {
 
   r.post(
     "/",
+    // A Vercel corta em 4,5 MB; áudio de voz do iPhone (.qta) fica em ~2 KB/s, então cabem horas.
     bodyLimit({
-      maxSize: 1024 * 1024,
-      onError: (c) => c.json({ error: { code: "TOO_LARGE", message: "Corpo maior que 1 MB." } }, 413),
+      maxSize: MAX_BODY,
+      onError: (c) => c.json({ error: { code: "TOO_LARGE", message: "Corpo maior que 4 MB." } }, 413),
     }),
     async (c) => {
       const cfg = deps.getRecordings();
-      const body = bodySchema.safeParse(await c.req.json().catch(() => undefined));
-      if (!body.success) throw badParams('Envie JSON {"transcript": "...", "date": "ISO opcional"}.');
-      if (body.data.transcript.length > cfg.maxTranscriptChars) throw badParams("Transcrição grande demais.");
+      const type = (c.req.header("content-type") ?? "").toLowerCase();
 
-      const parsedDate = body.data.date ? new Date(body.data.date) : undefined;
+      let transcript: string;
+      let dateInput: string | undefined;
+      let audioBytes = 0;
+      if (type.includes("application/json")) {
+        const text = await c.req.text();
+        if (text.length > MAX_JSON) {
+          return c.json({ error: { code: "TOO_LARGE", message: "Corpo maior que 1 MB." } }, 413);
+        }
+        const body = bodySchema.safeParse(safeJson(text));
+        if (!body.success) throw badParams('Envie JSON {"transcript": "...", "date": "ISO opcional"} ou o arquivo de áudio.');
+        transcript = body.data.transcript;
+        dateInput = body.data.date;
+      } else {
+        // Áudio: multipart (campo "file", opcional "date") ou o arquivo cru no corpo (?date=ISO opcional).
+        let bytes: Uint8Array;
+        if (type.includes("multipart/form-data")) {
+          const form = await c.req.formData().catch(() => undefined);
+          const file = form?.get("file");
+          if (!file || typeof file === "string") throw badParams('Envie o áudio no campo "file".');
+          bytes = new Uint8Array(await file.arrayBuffer());
+          const d = form?.get("date");
+          dateInput = typeof d === "string" ? d : undefined;
+        } else {
+          bytes = new Uint8Array(await c.req.arrayBuffer());
+          dateInput = c.req.query("date");
+        }
+        if (bytes.length < 100) throw badParams("Áudio vazio.");
+        audioBytes = bytes.length;
+        transcript = (await deps.transcriber.transcribe(bytes, cfg)).trim();
+      }
+      if (transcript.length > cfg.maxTranscriptChars) throw badParams("Transcrição grande demais.");
+
+      const parsedDate = dateInput ? new Date(dateInput) : undefined;
       const date = parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate : deps.now();
 
-      const { summary, ai } = await deps.summarizer.summarize(body.data.transcript, cfg);
-      const page = await deps.writer.createPage({ summary, transcript: body.data.transcript, date }, cfg);
+      const { summary, ai } = await deps.summarizer.summarize(transcript, cfg);
+      const page = await deps.writer.createPage({ summary, transcript, date }, cfg);
 
-      Object.assign(c.get("logFields"), { transcriptChars: body.data.transcript.length, blocks: page.blocks, ai });
+      Object.assign(c.get("logFields"), { transcriptChars: transcript.length, audioBytes, blocks: page.blocks, ai });
       return c.json({ ok: true, title: summary.title, url: page.url, ai }, 201);
     },
   );

@@ -9,6 +9,7 @@ import { createNotionTaskSource, type TaskSource } from "./notion/client.js";
 import { loadRecordingsConfig } from "./recordings/config.js";
 import { createNotionRecordingWriter, type RecordingWriter } from "./recordings/notion.js";
 import { createOpenRouterSummarizer, type Summarizer } from "./recordings/summarize.js";
+import { createOpenRouterTranscriber, type Transcriber } from "./recordings/transcribe.js";
 import { notionRoutes } from "./routes/notion/index.js";
 import { recordingsRoutes } from "./routes/recordings/index.js";
 
@@ -21,6 +22,7 @@ export interface AppOptions {
   /** Config de config/recordings.json (padrão: o arquivo do projeto). Útil em testes. */
   recordingsConfig?: unknown;
   summarizer?: Summarizer;
+  transcriber?: Transcriber;
   recordingWriter?: RecordingWriter;
   now?: () => Date;
   logger?: Logger;
@@ -105,6 +107,7 @@ export function createApp(opts: AppOptions = {}): Hono<AppEnv> {
       getAuth,
       getRecordings,
       summarizer: opts.summarizer ?? createOpenRouterSummarizer(),
+      transcriber: opts.transcriber ?? createOpenRouterTranscriber(),
       writer: opts.recordingWriter ?? createNotionRecordingWriter(),
       now,
     }),

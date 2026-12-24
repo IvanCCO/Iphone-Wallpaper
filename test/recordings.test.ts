@@ -3,6 +3,8 @@ import { createApp } from "../src/create-app.js";
 import { silentLogger } from "../src/lib/logger.js";
 import { buildBlocks, chunkText, createNotionRecordingWriter, type RecordingWriter } from "../src/recordings/notion.js";
 import { createOpenRouterSummarizer, parseSummary, type Summarizer } from "../src/recordings/summarize.js";
+import { createOpenRouterTranscriber, sniffAudioFilename, type Transcriber } from "../src/recordings/transcribe.js";
+import { AppError } from "../src/errors.js";
 import { loadRecordingsConfig } from "../src/recordings/config.js";
 import { NOW, TEST_ENV } from "./fixtures.js";
 
@@ -14,8 +16,9 @@ const okSummary = { title: "Ideia do app", summary: "Resumo.", keyPoints: ["a"],
 function makeApp(env: Record<string, string> = ENV) {
   const summarizer: Summarizer = { summarize: vi.fn(async () => ({ summary: okSummary, ai: "ok" as const })) };
   const writer: RecordingWriter = { createPage: vi.fn(async () => ({ url: "https://notion.so/p", blocks: 5 })) };
-  const app = createApp({ env, config: {}, summarizer, recordingWriter: writer, now: () => NOW, logger: silentLogger });
-  return { app, summarizer, writer };
+  const transcriber: Transcriber = { transcribe: vi.fn(async () => "  olá do áudio  ") };
+  const app = createApp({ env, config: {}, summarizer, transcriber, recordingWriter: writer, now: () => NOW, logger: silentLogger });
+  return { app, summarizer, writer, transcriber };
 }
 const post = (app: ReturnType<typeof makeApp>["app"], body: unknown, headers: Record<string, string> = auth) =>
   app.request("/recordings", { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) });
@@ -135,5 +138,75 @@ describe("Notion writer", () => {
     await expect(
       createNotionRecordingWriter(f as never).createPage({ summary: okSummary, transcript: "segredo", date: NOW }, cfg),
     ).rejects.toMatchObject({ code: "NOTION_NOT_FOUND", status: 502 });
+  });
+});
+
+const AUDIO = new Uint8Array([0, 0, 0, 20, 0x66, 0x74, 0x79, 0x70, 0x71, 0x74, 0x20, 0x20, ...new Array(200).fill(1)]);
+const audioAuth = { Authorization: `Bearer ${TEST_ENV.API_TOKEN}` };
+
+describe("POST /recordings com áudio", () => {
+  it("aceita o arquivo cru no corpo, transcreve e salva", async () => {
+    const { app, transcriber, writer } = makeApp();
+    const res = await app.request("/recordings?date=2026-12-24T10:00:00-03:00", {
+      method: "POST",
+      headers: { ...audioAuth, "Content-Type": "application/octet-stream" },
+      body: AUDIO,
+    });
+    expect(res.status).toBe(201);
+    expect(transcriber.transcribe).toHaveBeenCalledOnce();
+    const input = vi.mocked(writer.createPage).mock.calls[0]![0];
+    expect(input.transcript).toBe("olá do áudio");
+    expect(input.date.toISOString()).toBe("2026-12-24T13:00:00.000Z");
+  });
+
+  it("aceita multipart com o campo file", async () => {
+    const { app, transcriber } = makeApp();
+    const form = new FormData();
+    form.set("file", new Blob([AUDIO]), "x.qta");
+    const res = await app.request("/recordings", { method: "POST", headers: audioAuth, body: form });
+    expect(res.status).toBe(201);
+    expect(transcriber.transcribe).toHaveBeenCalledOnce();
+  });
+
+  it("400 para multipart sem file e para áudio vazio; não chama Notion", async () => {
+    const { app, writer } = makeApp();
+    const form = new FormData();
+    form.set("x", "y");
+    expect((await app.request("/recordings", { method: "POST", headers: audioAuth, body: form })).status).toBe(400);
+    expect(
+      (await app.request("/recordings", { method: "POST", headers: audioAuth, body: new Uint8Array(5) })).status,
+    ).toBe(400);
+    expect(writer.createPage).not.toHaveBeenCalled();
+  });
+
+  it("propaga a falha da transcrição sem criar página", async () => {
+    const { app, transcriber, writer } = makeApp();
+    vi.mocked(transcriber.transcribe).mockRejectedValueOnce(new AppError("TRANSCRIBE_FAILED", 502, "x"));
+    const res = await app.request("/recordings", { method: "POST", headers: audioAuth, body: AUDIO });
+    expect(res.status).toBe(502);
+    expect(writer.createPage).not.toHaveBeenCalled();
+  });
+});
+
+describe("transcriber (OpenRouter)", () => {
+  const cfg = loadRecordingsConfig(ENV);
+  it("manda multipart com o modelo e devolve o texto", async () => {
+    const f = vi.fn(async () => new Response(JSON.stringify({ text: " oi " }), { status: 200 }));
+    expect(await createOpenRouterTranscriber(f as never).transcribe(AUDIO, cfg)).toBe("oi");
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://openrouter.ai/api/v1/audio/transcriptions");
+    const form = init.body as FormData;
+    expect(form.get("model")).toBe("openai/whisper-large-v3-turbo");
+    expect((form.get("file") as File).name).toBe("audio.mov");
+  });
+  it("erro do provedor vira 502; texto vazio vira 422", async () => {
+    const bad = vi.fn(async () => new Response("no", { status: 500 }));
+    await expect(createOpenRouterTranscriber(bad as never).transcribe(AUDIO, cfg)).rejects.toMatchObject({ status: 502 });
+    const empty = vi.fn(async () => new Response(JSON.stringify({ text: " " }), { status: 200 }));
+    await expect(createOpenRouterTranscriber(empty as never).transcribe(AUDIO, cfg)).rejects.toMatchObject({ status: 422 });
+  });
+  it("descobre o formato pelo conteúdo", () => {
+    expect(sniffAudioFilename(new Uint8Array([0, 0, 0, 1, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20]))).toBe("audio.m4a");
+    expect(sniffAudioFilename(new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0]))).toBe("audio.wav");
   });
 });

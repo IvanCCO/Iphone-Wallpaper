@@ -47,6 +47,8 @@ A imagem sai com `Cache-Control: private, no-store`: nenhuma CDN guarda a imagem
 
 `date` é opcional (ISO 8601; sem ela vale o momento da chamada). O servidor gera título, resumo, pontos-chave e participantes com um modelo do OpenRouter e cria uma página no database configurado em [`config/recordings.json`](config/recordings.json) (padrão: Granola Notes), com o resumo e a transcrição completa no corpo. Resposta `201`: `{ ok, title, url, ai }`, onde `ai` é `"fallback"` se a IA falhou (a gravação é salva mesmo assim, com as primeiras palavras como título).
 
+**Áudio direto:** em vez do JSON, dá para enviar o arquivo de áudio (corpo cru, ou multipart no campo `file`; `?date=ISO` opcional). O servidor transcreve pelo OpenRouter (`/audio/transcriptions`, modelo `transcriptionModel` do JSON ou `OPENROUTER_TRANSCRIPTION_MODEL`) e segue o mesmo fluxo. Limite de 4 MB (limite da Vercel); a gravação do iPhone (`.qta`) usa ~2 KB/s. Isso evita a ação "Transcrever Áudio" do Atalhos, que falha com os arquivos do Gravador.
+
 Variáveis: `NOTION_TOKEN_RECORDINGS` (integração com "Insert content" conectada ao database), `OPENROUTER_API_KEY`, e opcionais `OPENROUTER_MODEL` e `RECORDINGS_CREATED_BY`. O conteúdo da gravação nunca vai para o log. Os participantes só aparecem quando o texto os cita: a transcrição do iPhone não separa vozes.
 
 ## Rodar local
