@@ -197,6 +197,7 @@ describe("transcriber (OpenRouter)", () => {
     expect(url).toBe("https://openrouter.ai/api/v1/audio/transcriptions");
     const form = init.body as FormData;
     expect(form.get("model")).toBe("openai/whisper-large-v3-turbo");
+    expect(form.get("language")).toBe("pt");
     expect((form.get("file") as File).name).toBe("audio.mov");
   });
   it("erro do provedor vira 502; texto vazio vira 422", async () => {

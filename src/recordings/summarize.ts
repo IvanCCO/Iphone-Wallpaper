@@ -45,12 +45,12 @@ export function parseSummary(raw: string): Summary | undefined {
 
 const PROMPT =
   "Abaixo está a transcrição automática de uma gravação de voz (pode ter erros de reconhecimento e não separa quem fala). " +
-  "Responda SOMENTE com um JSON válido, no mesmo idioma da transcrição, neste formato: " +
+  "Responda SOMENTE com um JSON válido, SEMPRE em português do Brasil (título, resumo e pontos-chave), mesmo que a transcrição esteja em outro idioma, neste formato: " +
   '{"title": "título curto e descritivo, até 70 caracteres, sem aspas", ' +
   '"summary": "resumo em 2 a 4 frases", ' +
   '"key_points": ["até 6 pontos-chave, decisões ou tarefas citadas"], ' +
   '"speakers": ["nomes das pessoas que falam ou são citadas, SOMENTE se aparecerem no texto; senão lista vazia"]}. ' +
-  "Não invente nomes.\n\nTRANSCRIÇÃO:\n";
+  "Mantenha os nomes próprios como aparecem na transcrição. Não invente nomes.\n\nTRANSCRIÇÃO:\n";
 
 export function createOpenRouterSummarizer(fetchImpl: typeof fetch = fetch): Summarizer {
   return {

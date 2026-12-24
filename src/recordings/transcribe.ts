@@ -25,6 +25,7 @@ export function createOpenRouterTranscriber(fetchImpl: typeof fetch = fetch): Tr
       if (!cfg.openrouterKey) throw fail("CONFIG_ERROR", 500, "Defina OPENROUTER_API_KEY para transcrever áudio.");
       const form = new FormData();
       form.set("model", cfg.transcriptionModel);
+      form.set("language", cfg.transcriptionLanguage);
       form.set("file", new Blob([audio as unknown as ArrayBuffer]), sniffAudioFilename(audio));
       let res: Response;
       try {
