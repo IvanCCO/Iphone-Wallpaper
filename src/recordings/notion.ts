@@ -16,6 +16,8 @@ export interface RecordingInput {
 export interface RecordingWriter {
   /** Cria a página da gravação e devolve a URL. Nunca lança mensagens com o conteúdo da gravação. */
   createPage(input: RecordingInput, cfg: RecordingsConfig): Promise<{ url: string; blocks: number }>;
+  /** Já existe uma gravação com essa data (mesmo minuto)? Evita duplicar quando o Atalho reenvia o que já foi enviado. */
+  exists(date: Date, cfg: RecordingsConfig): Promise<boolean>;
 }
 
 /** Quebra por parágrafo e, se algum passar do limite, em frases ou espaços. */
@@ -64,7 +66,7 @@ function mapHttpError(status: number): AppError {
 }
 
 export function createNotionRecordingWriter(fetchImpl: typeof fetch = fetch): RecordingWriter {
-  async function call(cfg: RecordingsConfig, method: "POST" | "PATCH", path: string, body: unknown) {
+  async function call<T = { id: string; url: string }>(cfg: RecordingsConfig, method: "POST" | "PATCH", path: string, body: unknown) {
     let res: Response;
     try {
       res = await fetchImpl(`${API}${path}`, {
@@ -84,10 +86,24 @@ export function createNotionRecordingWriter(fetchImpl: typeof fetch = fetch): Re
       throw new AppError("NOTION_NETWORK", 502, "Sem conexão com o Notion.");
     }
     if (!res.ok) throw mapHttpError(res.status);
-    return (await res.json()) as { id: string; url: string };
+    return (await res.json()) as T;
   }
 
   return {
+    async exists(date, cfg) {
+      const start = new Date(Math.floor(date.getTime() / 60_000) * 60_000);
+      const end = new Date(start.getTime() + 59_999);
+      const r = await call<{ results: unknown[] }>(cfg, "POST", `/v1/data_sources/${cfg.dataSourceId}/query`, {
+        filter: {
+          and: [
+            { property: cfg.properties.date, date: { on_or_after: start.toISOString() } },
+            { property: cfg.properties.date, date: { on_or_before: end.toISOString() } },
+          ],
+        },
+        page_size: 1,
+      });
+      return r.results.length > 0;
+    },
     async createPage({ summary, transcript, date }, cfg) {
       const props = cfg.properties;
       const properties: Record<string, unknown> = {

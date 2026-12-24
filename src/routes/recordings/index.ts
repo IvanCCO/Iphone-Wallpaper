@@ -3,7 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import type { AppEnv } from "../../app-env.js";
 import type { AuthConfig } from "../../config.js";
-import { badParams } from "../../errors.js";
+import { AppError, badParams } from "../../errors.js";
 import { requireToken } from "../../lib/auth.js";
 import type { RecordingsConfig } from "../../recordings/config.js";
 import type { RecordingWriter } from "../../recordings/notion.js";
@@ -80,11 +80,26 @@ export function recordingsRoutes(deps: RecordingsRouteDeps): Hono<AppEnv> {
           bytes = new Uint8Array(await c.req.arrayBuffer());
           dateInput = c.req.query("date");
         }
-        if (bytes.length < 100) throw badParams("Áudio vazio.");
+        // Envios em lote (Atalho que reenvia a janela recente): vazio não é erro, senão uma gravação ruim trava as outras.
+        if (bytes.length < 100) return c.json({ ok: true, skipped: "empty_audio" }, 200);
         audioBytes = bytes.length;
         // Fica no log mesmo se a transcrição falhar (só tamanho e formato, nunca o conteúdo).
         Object.assign(c.get("logFields"), { audioBytes, contentType: type.slice(0, 60), head: Array.from(bytes.slice(0, 16), (x) => x.toString(16).padStart(2, "0")).join("") });
-        transcript = (await deps.transcriber.transcribe(bytes, cfg)).trim();
+        // Com a data da gravação, uma que já virou página não é transcrita de novo.
+        const known = dateInput ? new Date(dateInput) : undefined;
+        if (known && !Number.isNaN(known.getTime()) && (await deps.writer.exists(known, cfg))) {
+          Object.assign(c.get("logFields"), { skipped: "duplicate" });
+          return c.json({ ok: true, skipped: "duplicate" }, 200);
+        }
+        const text = await deps.transcriber.transcribe(bytes, cfg).catch((err: unknown) => {
+          if (err instanceof AppError && err.code === "EMPTY_TRANSCRIPT") return "";
+          throw err;
+        });
+        if (!text.trim()) {
+          Object.assign(c.get("logFields"), { skipped: "no_speech" });
+          return c.json({ ok: true, skipped: "no_speech" }, 200);
+        }
+        transcript = text.trim();
       }
       if (transcript.length > cfg.maxTranscriptChars) throw badParams("Transcrição grande demais.");
 

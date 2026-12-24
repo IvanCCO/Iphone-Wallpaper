@@ -15,7 +15,7 @@ const okSummary = { title: "Ideia do app", summary: "Resumo.", keyPoints: ["a"],
 
 function makeApp(env: Record<string, string> = ENV) {
   const summarizer: Summarizer = { summarize: vi.fn(async () => ({ summary: okSummary, ai: "ok" as const })) };
-  const writer: RecordingWriter = { createPage: vi.fn(async () => ({ url: "https://notion.so/p", blocks: 5 })) };
+  const writer: RecordingWriter = { exists: vi.fn(async () => false), createPage: vi.fn(async () => ({ url: "https://notion.so/p", blocks: 5 })) };
   const transcriber: Transcriber = { transcribe: vi.fn(async () => "  olá do áudio  ") };
   const app = createApp({ env, config: {}, summarizer, transcriber, recordingWriter: writer, now: () => NOW, logger: silentLogger });
   return { app, summarizer, writer, transcriber };
@@ -168,14 +168,33 @@ describe("POST /recordings com áudio", () => {
     expect(transcriber.transcribe).toHaveBeenCalledOnce();
   });
 
-  it("400 para multipart sem file e para áudio vazio; não chama Notion", async () => {
+  it("400 para multipart sem file; áudio vazio é ignorado (200); não chama Notion", async () => {
     const { app, writer } = makeApp();
     const form = new FormData();
     form.set("x", "y");
     expect((await app.request("/recordings", { method: "POST", headers: audioAuth, body: form })).status).toBe(400);
-    expect(
-      (await app.request("/recordings", { method: "POST", headers: audioAuth, body: new Uint8Array(5) })).status,
-    ).toBe(400);
+    const empty = await app.request("/recordings", { method: "POST", headers: audioAuth, body: new Uint8Array(5) });
+    expect(empty.status).toBe(200);
+    expect(await empty.json()).toMatchObject({ skipped: "empty_audio" });
+    expect(writer.createPage).not.toHaveBeenCalled();
+  });
+
+  it("pula (200) gravação que já virou página, sem transcrever", async () => {
+    const { app, transcriber, writer } = makeApp();
+    vi.mocked(writer.exists).mockResolvedValueOnce(true);
+    const res = await app.request("/recordings?date=2026-12-24T10:00:00-03:00", { method: "POST", headers: audioAuth, body: AUDIO });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ skipped: "duplicate" });
+    expect(transcriber.transcribe).not.toHaveBeenCalled();
+    expect(writer.createPage).not.toHaveBeenCalled();
+  });
+
+  it("áudio sem fala é ignorado (200) em vez de falhar o lote", async () => {
+    const { app, transcriber, writer } = makeApp();
+    vi.mocked(transcriber.transcribe).mockRejectedValueOnce(new AppError("EMPTY_TRANSCRIPT", 422, "x"));
+    const res = await app.request("/recordings", { method: "POST", headers: audioAuth, body: AUDIO });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ skipped: "no_speech" });
     expect(writer.createPage).not.toHaveBeenCalled();
   });
 
@@ -209,5 +228,18 @@ describe("transcriber (OpenRouter)", () => {
   it("descobre o formato pelo conteúdo", () => {
     expect(sniffAudioFilename(new Uint8Array([0, 0, 0, 1, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20]))).toBe("audio.m4a");
     expect(sniffAudioFilename(new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0]))).toBe("audio.wav");
+  });
+});
+
+describe("writer.exists", () => {
+  it("consulta o database pela janela do minuto da data", async () => {
+    const cfg = loadRecordingsConfig(ENV);
+    const f = vi.fn(async () => new Response(JSON.stringify({ results: [{ id: "x" }] }), { status: 200 }));
+    expect(await createNotionRecordingWriter(f as never).exists(new Date("2026-12-24T13:00:30Z"), cfg)).toBe(true);
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain(`/v1/data_sources/${cfg.dataSourceId}/query`);
+    const body = JSON.parse(init.body as string);
+    expect(body.filter.and[0].date.on_or_after).toBe("2026-12-24T13:00:00.000Z");
+    expect(body.filter.and[1].date.on_or_before).toBe("2026-12-24T13:00:59.999Z");
   });
 });
