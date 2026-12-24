@@ -3,7 +3,7 @@ import { createApp } from "../src/create-app.js";
 import { silentLogger } from "../src/lib/logger.js";
 import { buildBlocks, chunkText, createNotionRecordingWriter, type RecordingWriter } from "../src/recordings/notion.js";
 import { createOpenRouterSummarizer, parseSummary, type Summarizer } from "../src/recordings/summarize.js";
-import { createOpenRouterTranscriber, sniffAudioFilename, type Transcriber } from "../src/recordings/transcribe.js";
+import { createOpenRouterTranscriber, readCreationDate, sniffAudioFilename, type Transcriber } from "../src/recordings/transcribe.js";
 import { AppError } from "../src/errors.js";
 import { loadRecordingsConfig } from "../src/recordings/config.js";
 import { NOW, TEST_ENV } from "./fixtures.js";
@@ -241,5 +241,25 @@ describe("writer.exists", () => {
     const body = JSON.parse(init.body as string);
     expect(body.filter.and[0].date.on_or_after).toBe("2026-12-24T13:00:00.000Z");
     expect(body.filter.and[1].date.on_or_before).toBe("2026-12-24T13:00:59.999Z");
+  });
+});
+
+describe("readCreationDate", () => {
+  const box = (type: string, payload: number[]) => {
+    const size = 8 + payload.length;
+    return [size >>> 24, (size >> 16) & 255, (size >> 8) & 255, size & 255, ...[...type].map((c) => c.charCodeAt(0)), ...payload];
+  };
+  const mvhd = (secs: number) => box("mvhd", [0, 0, 0, 0, secs >>> 24, (secs >> 16) & 255, (secs >> 8) & 255, secs & 255, ...new Array(90).fill(0)]);
+  const secs = Math.floor(Date.parse("2026-12-24T20:51:00Z") / 1000) + 2_082_844_800;
+
+  it("lê a data do mvhd dentro do moov, depois de outros átomos", () => {
+    const file = new Uint8Array([...box("ftyp", [0x71, 0x74, 0x20, 0x20, 0, 0, 0, 0]), ...box("mdat", [1, 2, 3]), ...box("moov", mvhd(secs))]);
+    expect(readCreationDate(file, new Date("2026-12-25T00:00:00Z"))?.toISOString()).toBe("2026-12-24T20:51:00.000Z");
+  });
+  it("ignora data zerada, absurda ou arquivo sem moov", () => {
+    const now = new Date("2026-12-25T00:00:00Z");
+    expect(readCreationDate(new Uint8Array(box("moov", mvhd(0))), now)).toBeUndefined();
+    expect(readCreationDate(new Uint8Array(box("moov", mvhd(secs + 10_000_000_000 % 4_000_000_000))), now)).toBeUndefined();
+    expect(readCreationDate(new Uint8Array([1, 2, 3, 4, 5]), now)).toBeUndefined();
   });
 });

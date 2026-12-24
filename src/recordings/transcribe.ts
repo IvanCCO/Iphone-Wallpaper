@@ -47,3 +47,41 @@ export function createOpenRouterTranscriber(fetchImpl: typeof fetch = fetch): Tr
     },
   };
 }
+
+const MAC_EPOCH_OFFSET_S = 2_082_844_800; // segundos entre 1904-01-01 e 1970-01-01
+
+/**
+ * Data de criação gravada no arquivo (átomo `mvhd` de MP4/QuickTime). O Atalho não precisa mandar a data:
+ * é ela que identifica a gravação para não duplicar. Devolve undefined se não houver uma data plausível.
+ */
+export function readCreationDate(b: Uint8Array, now = new Date()): Date | undefined {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const type = (at: number) => String.fromCharCode(...b.slice(at + 4, at + 8));
+  const walk = (from: number, to: number): Date | undefined => {
+    let pos = from;
+    while (pos + 8 <= to) {
+      let size = dv.getUint32(pos);
+      let header = 8;
+      if (size === 1 && pos + 16 <= to) {
+        size = Number(dv.getBigUint64(pos + 8));
+        header = 16;
+      } else if (size === 0) size = to - pos;
+      if (size < header || pos + size > to) return undefined;
+      const t = type(pos);
+      if (t === "moov") return walk(pos + header, pos + size);
+      if (t === "mvhd") {
+        const v = dv.getUint8(pos + header);
+        const secs = v === 1 ? Number(dv.getBigUint64(pos + header + 4)) : dv.getUint32(pos + header + 4);
+        const d = new Date((secs - MAC_EPOCH_OFFSET_S) * 1000);
+        return d.getFullYear() >= 2015 && d.getTime() <= now.getTime() + 86_400_000 ? d : undefined;
+      }
+      pos += size;
+    }
+    return undefined;
+  };
+  try {
+    return walk(0, b.length);
+  } catch {
+    return undefined;
+  }
+}

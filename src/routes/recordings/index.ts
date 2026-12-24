@@ -8,7 +8,7 @@ import { requireToken } from "../../lib/auth.js";
 import type { RecordingsConfig } from "../../recordings/config.js";
 import type { RecordingWriter } from "../../recordings/notion.js";
 import type { Summarizer } from "../../recordings/summarize.js";
-import type { Transcriber } from "../../recordings/transcribe.js";
+import { readCreationDate, type Transcriber } from "../../recordings/transcribe.js";
 
 export interface RecordingsRouteDeps {
   getAuth: () => AuthConfig;
@@ -86,7 +86,9 @@ export function recordingsRoutes(deps: RecordingsRouteDeps): Hono<AppEnv> {
         // Fica no log mesmo se a transcrição falhar (só tamanho e formato, nunca o conteúdo).
         Object.assign(c.get("logFields"), { audioBytes, contentType: type.slice(0, 60), head: Array.from(bytes.slice(0, 16), (x) => x.toString(16).padStart(2, "0")).join("") });
         // Com a data da gravação, uma que já virou página não é transcrita de novo.
-        const known = dateInput ? new Date(dateInput) : undefined;
+        const fromFile = readCreationDate(bytes, deps.now());
+        const known = dateInput ? new Date(dateInput) : fromFile;
+        if (!dateInput && fromFile) dateInput = fromFile.toISOString();
         if (known && !Number.isNaN(known.getTime()) && (await deps.writer.exists(known, cfg))) {
           Object.assign(c.get("logFields"), { skipped: "duplicate" });
           return c.json({ ok: true, skipped: "duplicate" }, 200);
